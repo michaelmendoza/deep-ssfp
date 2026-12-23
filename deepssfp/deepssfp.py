@@ -1,7 +1,7 @@
 import os
 import time
 import logging
-from typing import Tuple, Dict, Optional, Union, List
+from typing import Tuple, Dict, Optional, Union, List, Callable
 from pathlib import Path
 
 import numpy as np
@@ -56,7 +56,7 @@ class HistorySaver(Callback):
         
         lr = float(tf.keras.backend.get_value(self.model.optimizer.learning_rate))
         self.history_dict['lr'].append(lr)
-        print(f"Learning rate: {lr:.4f}")
+        print(f"Learning rate: {lr:.2e}")
         
         # Save history to disk
         np.savez(self.save_path, **self.history_dict)
@@ -66,10 +66,12 @@ def create_callbacks(
     model_path: str,
     history_dict: Dict[str, List],
     patience: int = 20,
-    min_delta: float = 0.001,
+    min_delta: float = 0.0,
     use_early_stopping: bool = True,
     use_reduce_lr: bool = True,
-    use_tensorboard: bool = True
+    use_tensorboard: bool = True,
+    monitor: str = 'val_loss',
+    best_value: Optional[float] = None
 ) -> List[Callback]:
     """Create a list of callbacks for model training.
     
@@ -82,13 +84,20 @@ def create_callbacks(
     patience : int
         Patience for early stopping and learning rate reduction
     min_delta : float
-        Minimum change to qualify as improvement
+        Minimum change of the monitored loss to qualify as improvement. This is
+        an absolute change, so it has to be small compared with the loss.
     use_early_stopping : bool
         Whether to use early stopping
     use_reduce_lr : bool
         Whether to use learning rate reduction
     use_tensorboard : bool
         Whether to use TensorBoard logging
+    monitor : str
+        Quantity used to select the best model, stop early and reduce the
+        learning rate ('val_loss', or 'loss' if there is no validation data)
+    best_value : float, optional
+        Best value of the monitored quantity from earlier training. A resumed
+        run only replaces the saved model when it improves on this value.
         
     Returns
     -------
@@ -99,13 +108,16 @@ def create_callbacks(
     
     # Model checkpoint to save best model
     keras_model_path = f"{model_path}.keras"
-    callbacks.append(ModelCheckpoint(
+    checkpoint = ModelCheckpoint(
         keras_model_path,
         save_best_only=True,
-        monitor='val_loss',
+        monitor=monitor,
         mode='min',
         verbose=1
-    ))
+    )
+    if best_value is not None:
+        checkpoint.best = best_value
+    callbacks.append(checkpoint)
     
     # History saver
     history_path = f"{model_path}_history.npz"
@@ -114,7 +126,7 @@ def create_callbacks(
     # Early stopping
     if use_early_stopping:
         callbacks.append(EarlyStopping(
-            monitor='val_loss',
+            monitor=monitor,
             patience=patience,
             min_delta=min_delta,
             verbose=1,
@@ -124,7 +136,7 @@ def create_callbacks(
     # Reduce learning rate on plateau
     if use_reduce_lr:
         callbacks.append(ReduceLROnPlateau(
-            monitor='val_loss',
+            monitor=monitor,
             factor=0.5,
             patience=patience // 2,
             min_delta=min_delta,
@@ -145,6 +157,26 @@ def create_callbacks(
     return callbacks
 
 
+def create_training_dataset(x: np.ndarray, y: np.ndarray, batch_size: int) -> tf.data.Dataset:
+    """Create a repeating training dataset that is shuffled per sample.
+
+    Sample indices are shuffled (all of them, again for every pass over the
+    data) before batching, so every batch is a new random set of slices. Only
+    the indices are shuffled, so no extra copy of the data is held in memory.
+    """
+    count = len(x)
+    x_tensor = tf.convert_to_tensor(x)
+    y_tensor = tf.convert_to_tensor(y)
+
+    dataset = tf.data.Dataset.range(count)
+    dataset = dataset.shuffle(count, reshuffle_each_iteration=True).repeat().batch(batch_size)
+    dataset = dataset.map(
+        lambda indices: (tf.gather(x_tensor, indices), tf.gather(y_tensor, indices)),
+        num_parallel_calls=tf.data.AUTOTUNE
+    )
+    return dataset.prefetch(tf.data.AUTOTUNE)
+
+
 def train(
     mode: str = dataset.modes[0],
     epochs: int = 200,
@@ -158,15 +190,17 @@ def train(
     batch_size: int = 16,
     validation_batch_size: int = 8,
     steps_per_epoch: int = 20,
-    validation_steps: int = 10,
+    validation_steps: Optional[int] = None,
     use_early_stopping: bool = True,
     patience: int = 20,
+    min_delta: float = 0.0,
     use_tensorboard: bool = False,
     fine_tune: bool = False,
     fine_tune_model_path: str = '',
     fine_tune_suffix: str = "finetuned",
     fine_tune_lr: float = 1e-5,
-) -> Tuple[tf.keras.Model, tf.keras.callbacks.History, Dataset, np.ndarray]:
+    model_builder: Optional[Callable] = None,
+) -> Tuple[tf.keras.Model, Dict[str, List], Dataset, np.ndarray]:
     """Train the DeepSSFP model with support for saving and loading with .keras format.
     
     Parameters
@@ -193,12 +227,16 @@ def train(
         Batch size for validation
     steps_per_epoch : int
         Number of steps (batches) per epoch
-    validation_steps : int
-        Number of validation steps per epoch
+    validation_steps : int, optional
+        Number of validation batches per epoch. By default the whole
+        validation set is used every epoch.
     use_early_stopping : bool
         Whether to use early stopping
     patience : int
         Patience for early stopping and learning rate reduction
+    min_delta : float
+        Minimum (absolute) change of the validation loss to count as an
+        improvement for early stopping and learning rate reduction
     use_tensorboard : bool
         Whether to use TensorBoard logging
     fine_tune : bool
@@ -209,12 +247,22 @@ def train(
         Suffix to add to the model name for the fine-tuned model
     fine_tune_lr : float
         Learning rate to use for fine-tuning, typically lower than for initial training
+    model_builder : callable, optional
+        Function (height, width, channels_in, channels_out) -> tf.keras.Model
+        used to create a new model, for example
+        models_att.attention_unet_model. Defaults to models.unet_model.
+
+    Notes
+    -----
+    The validation data of the dataset (ds.x_val, ds.y_val) is used to select
+    the best model, for early stopping and for the learning rate schedule. The
+    test data (ds.x_test, ds.y_test) is only used after training.
 
     Returns
     -------
     model : tf.keras.Model
-        Trained model
-    history : tf.keras.callbacks.History
+        Trained model with the weights of the best epoch
+    history : dict
         Training history
     ds : Dataset
         Dataset used for training
@@ -230,7 +278,6 @@ def train(
     # For fine-tuning, use a different model name to avoid overwriting the original
     if fine_tune:                    
         model_name = f"{model_name}_{fine_tune_suffix}"
-        fine_tune_history_path = f"{fine_tune_model_path}_history.npz"
         fine_tune_model_path = f"{fine_tune_model_path}.keras"
 
     model_path = os.path.join(model_dir, f"{model_name}_{mode_str}")
@@ -248,18 +295,28 @@ def train(
 
     x_train = ds.x_train
     y_train = ds.y_train
+    x_val = getattr(ds, 'x_val', None)
+    y_val = getattr(ds, 'y_val', None)
     x_test = ds.x_test
     y_test = ds.y_test
+    has_validation = x_val is not None and len(x_val) > 0
 
     logger.info(f"Training DataSet: {x_train.shape} | {y_train.shape}")
+    if has_validation:
+        logger.info(f"Validation DataSet: {x_val.shape} | {y_val.shape}")
+    else:
+        logger.warning("No validation data: the training loss is used to select the best model.")
     logger.info(f"Test DataSet: {x_test.shape} | {y_test.shape}")
 
     # Create TensorFlow datasets
-    train_dataset = tf.data.Dataset.from_tensor_slices((x_train, y_train))
-    train_dataset = train_dataset.batch(batch_size).shuffle(50).repeat()
+    train_dataset = create_training_dataset(x_train, y_train, batch_size)
 
-    valid_dataset = tf.data.Dataset.from_tensor_slices((x_test, y_test))
-    valid_dataset = valid_dataset.batch(validation_batch_size).shuffle(50).repeat()
+    # The whole validation set is used in the same order every epoch, so that
+    # the validation loss can be compared between epochs.
+    valid_dataset = None
+    if has_validation:
+        valid_dataset = tf.data.Dataset.from_tensor_slices((x_val, y_val)).batch(validation_batch_size)
+    monitor = 'val_loss' if has_validation else 'loss'
 
     # Network Parameters
     WIDTH = ds.WIDTH
@@ -294,7 +351,9 @@ def train(
             logger.info(f"Continuing training from epoch {initial_epoch}")
 
     # Load source model for fine-tuning
-    elif fine_tune and os.path.exists(fine_tune_model_path):
+    elif fine_tune:
+        if not os.path.exists(fine_tune_model_path):
+            raise FileNotFoundError(f"No model to fine-tune found at {fine_tune_model_path}")
         logger.info(f"Loading source model for fine-tuning from {fine_tune_model_path}")
         model = tf.keras.models.load_model(fine_tune_model_path)
 
@@ -306,21 +365,15 @@ def train(
             metrics=[tf.keras.metrics.MeanAbsoluteError()]
         )
 
-        # Load training history if it exists
-        if os.path.exists(fine_tune_history_path):
-            logger.info(f"Loading training history from {fine_tune_history_path}")
-            history_data = np.load(fine_tune_history_path)
-            for key in history_dict.keys():
-                if key in history_data:
-                    history_dict[key] = history_data[key].tolist()
-            
-            initial_epoch = len(history_dict['loss'])
-            logger.info(f"Continuing training from epoch {initial_epoch}")
-    
+        # Fine-tuning starts at epoch 0 with its own history: the epochs of the
+        # source model do not count towards the fine-tuning epochs.
+
     else:
         # Create new model
         logger.info(f"Creating new model with dimensions: {HEIGHT}x{WIDTH}x{CHANNELS}→{NUM_OUTPUTS}")
-        model = models.unet_model(HEIGHT, WIDTH, CHANNELS, NUM_OUTPUTS)
+        if model_builder is None:
+            model_builder = models.unet_model
+        model = model_builder(HEIGHT, WIDTH, CHANNELS, NUM_OUTPUTS)
         logger.info(f"Model created: {model.name}")
 
         model.compile(
@@ -333,19 +386,25 @@ def train(
     model.summary()
 
     # Create callbacks
+    # When resuming, the saved model is only replaced by a better one
+    best_value = min(history_dict[monitor]) if history_dict[monitor] else None
+
     callbacks = create_callbacks(
         model_path=model_path,
         history_dict=history_dict,
         patience=patience,
+        min_delta=min_delta,
         use_early_stopping=use_early_stopping,
-        use_tensorboard=use_tensorboard
+        use_tensorboard=use_tensorboard,
+        monitor=monitor,
+        best_value=best_value
     )
 
     # Train the model
     start_time = time.time()
     
     try:
-        history = model.fit(
+        model.fit(
             train_dataset,
             epochs=epochs,
             initial_epoch=initial_epoch,
@@ -356,21 +415,21 @@ def train(
             callbacks=callbacks
         )
     except KeyboardInterrupt:
-        logger.info("Training interrupted. Saving current model state...")
+        logger.info("Training interrupted.")
+
+    # Save history
+    np.savez(history_path, **history_dict)
+
+    # Use the best model (saved by ModelCheckpoint), not the model of the last
+    # epoch. The saved best model is never overwritten with later weights.
+    if os.path.exists(keras_model_path):
+        model = tf.keras.models.load_model(keras_model_path)
+        logger.info(f"Best model loaded from {keras_model_path}")
+    else:
         model.save(keras_model_path)
-        np.savez(history_path, **history_dict)
         logger.info(f"Model saved to {keras_model_path}")
     
-    # Save final model if training completed
-    else:
-        # Ensure final history is saved
-        np.savez(history_path, **history_dict)
-        
-        # Save final model
-        model.save(keras_model_path)
-        logger.info(f"Final model saved to {keras_model_path}")
-    
-    # Evaluate and predict
+    # Evaluate and predict on the test data
     try:
         evaluation = model.evaluate(x_test, y_test, verbose=1)
         predictions = model.predict(x_test)
@@ -379,10 +438,10 @@ def train(
         training_time = end_time - start_time
         
         if isinstance(evaluation, list) and len(evaluation) >= 2:
-            logger.info(f"Training Complete. Loss: {evaluation[0]:.4f}, MAE: {evaluation[1]:.4f}")
+            logger.info(f"Training Complete. Test Loss: {evaluation[0]:.4f}, Test MAE: {evaluation[1]:.4f}")
             logger.info(f"Time Elapsed: {training_time:.2f} seconds")
         else:
-            logger.info(f"Training Complete. Loss: {evaluation:.4f}")
+            logger.info(f"Training Complete. Test Loss: {evaluation:.4f}")
             logger.info(f"Time Elapsed: {training_time:.2f} seconds")
     
     except Exception as e:

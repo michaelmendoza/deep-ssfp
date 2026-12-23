@@ -5,11 +5,11 @@ Oktay et al., "Attention U-Net: Learning Where to Look for the Pancreas" (2018).
 
 Usage
 -----
-from attention_unet import attention_unet_model
+from deepssfp.models_att import attention_unet_model
 model = attention_unet_model(height, width, in_channels, out_channels)
 
 The model follows the same input/output convention as the existing `models.unet_model`,
-so you can replace it transparently in `deepssfp.train`.
+so it can be used with `deepssfp.train(..., model_builder=attention_unet_model)`.
 """
 import tensorflow as tf
 from tensorflow import keras
