@@ -1,0 +1,12 @@
+numpy
+scipy
+matplotlib
+scikit-image
+tensorflow
+pymapvbvd
+pydicom
+tqdm
+mssfp
+pandas
+seaborn
+jupyterlab

@@ -16,24 +16,38 @@ Jupyter notebooks for examples of how to use the DeepSSFP library.
 
 ## Development
 
-This project requires python 3.8+ and has the following dependancies: 
-numpy, matplotlib, scikit-image, mapvbvd, tensorflow and jupyterlab.
+This project requires python 3.10+ and has the following dependancies: 
+numpy, scipy, matplotlib, scikit-image, tensorflow, pymapvbvd, pydicom, tqdm, mssfp, pandas, seaborn and jupyterlab.
 
 To setup a python enviroment with conda:
 
 1. Create a new conda environment from scatch 
 > ```
-> conda create -n deepssfp python=3.8 
+> conda create -n deepssfp python=3.12
 > conda activate deepssfp
 > ```
 > Then install packages with pip:
 > ```
-> pip install numpy matplotlib scipy scikit-image mapvbvd tensorflow jupyterlab pydicom
+> pip install -r requirements.txt
 > ```
 
-- Run to API server
+Saved models are written to `saved_models/` by default. Set the `DEEPSSFP_MODEL_DIR` environment variable, or pass `model_dir`, to use another directory.
+
+### Training, validation and test data
+
+`deepssfp.Dataset` splits the data, in order, into training, validation and test data (70% / 10% / 20% by default, set with `ratio` and `val_ratio`). The validation data is used to select the best model, for early stopping and for the learning rate schedule. The test data is only used after training, so report metrics on the test data.
+
+For data with several slices per subject, pass `group_size` (slices per volume) or `groups` (one subject label per slice), so that a subject is never in both training and test data:
+
 ```
-npm run api
+ds = deepssfp.Dataset(mode, input_data=data, group_size=80)
+```
+
+### Tests
+
+```
+pip install pytest
+pytest tests
 ```
 
 ## Features
