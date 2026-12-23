@@ -1,0 +1,22 @@
+# Apple Silicon Macs: TensorFlow on the GPU through Metal.
+# The tensorflow-metal plugin does not load with every TensorFlow release:
+# 1.2.0 loads with TensorFlow 2.16 to 2.18 and fails with newer releases.
+# Use Python 3.10 to 3.12.
+# elasticdeform (used by mssfp) is built from source, because its binary
+# package does not load with NumPy 2.
+--no-binary elasticdeform
+tensorflow==2.18.*
+tensorflow-metal==1.2.*
+torch
+numpy
+scipy
+matplotlib
+scikit-image
+pymapvbvd
+pydicom
+tqdm
+mssfp
+elasticdeform
+pandas
+seaborn
+jupyterlab

@@ -17,7 +17,7 @@ Jupyter notebooks for examples of how to use the DeepSSFP library.
 ## Development
 
 This project requires python 3.10+ and has the following dependancies: 
-numpy, scipy, matplotlib, scikit-image, tensorflow, pymapvbvd, pydicom, tqdm, mssfp, pandas, seaborn and jupyterlab.
+numpy, scipy, matplotlib, scikit-image, tensorflow, pymapvbvd, pydicom, tqdm, mssfp, pandas, seaborn and jupyterlab. The diffusion model (`deepssfp.diffusion`) also needs torch.
 
 To setup a python enviroment with conda:
 
@@ -31,6 +31,14 @@ To setup a python enviroment with conda:
 > pip install -r requirements.txt
 > ```
 
+2. On an Apple Silicon Mac, install the Mac requirements instead, so that TensorFlow trains on the GPU (Metal):
+> ```
+> conda create -n deepssfp python=3.12
+> conda activate deepssfp
+> pip install -r requirements-mac.txt
+> ```
+> `deepssfp.train` logs the device it uses. The U-Net trains about 18 times faster on the GPU than on the CPU (128x128 images, M-series Mac). The diffusion model (PyTorch) uses the GPU on its own.
+
 Saved models are written to `saved_models/` by default. Set the `DEEPSSFP_MODEL_DIR` environment variable, or pass `model_dir`, to use another directory.
 
 ### Training, validation and test data
@@ -42,6 +50,18 @@ For data with several slices per subject, pass `group_size` (slices per volume) 
 ```
 ds = deepssfp.Dataset(mode, input_data=data, group_size=80)
 ```
+
+### Diffusion model
+
+`deepssfp.diffusion` is a conditional diffusion model (DDPM, PyTorch) that uses the same `Dataset`, split and scaling as the U-Net models:
+
+```
+from deepssfp import diffusion
+model, history = diffusion.train(ds, model_name='phantom', epochs=300)
+pred, target = deepssfp.analysis.run_inference_on_test_dataset(ds, model, predict=diffusion.predict)
+```
+
+See the [diffusion experiment notebook](notebooks/experiments/diffusion_e0_phantom.ipynb) for a comparison with the U-Net.
 
 ### Tests
 

@@ -157,6 +157,17 @@ def create_callbacks(
     return callbacks
 
 
+def log_device() -> bool:
+    """Log whether TensorFlow trains on a GPU. Returns True if a GPU is used."""
+    gpus = tf.config.list_physical_devices('GPU')
+    if gpus:
+        logger.info(f"Training on GPU: {[gpu.name for gpu in gpus]}")
+    else:
+        logger.warning("No GPU found: training on the CPU. On an Apple Silicon Mac install "
+                       "requirements-mac.txt (tensorflow-metal) to train on the GPU.")
+    return bool(gpus)
+
+
 def create_training_dataset(x: np.ndarray, y: np.ndarray, batch_size: int) -> tf.data.Dataset:
     """Create a repeating training dataset that is shuffled per sample.
 
@@ -271,6 +282,7 @@ def train(
     """
     # Create model directory if it doesn't exist
     os.makedirs(model_dir, exist_ok=True)
+    log_device()
     
     # Generate model path based on model_name and mode
     mode_str = mode.lower().replace(':', '_')
