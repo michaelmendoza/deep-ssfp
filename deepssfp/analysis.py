@@ -4,9 +4,7 @@ Module for comparing DeepSSFP experiment results.
 import os
 import math
 import numpy as np
-import pandas as pd
 import matplotlib.pyplot as plt
-import seaborn as sns
 from typing import Dict, List, Optional, Union, Tuple
 import mssfp
 import deepssfp
@@ -14,6 +12,10 @@ import deepssfp.recon
 from skimage.metrics import structural_similarity as ssim
 from skimage.metrics import peak_signal_noise_ratio as psnr
 from skimage.metrics import normalized_root_mse as nrmse
+
+# Default directory for saved models and results. Set the DEEPSSFP_MODEL_DIR
+# environment variable to use another directory (for example "D:/DeepSSFP/").
+DEFAULT_MODEL_DIR = os.environ.get('DEEPSSFP_MODEL_DIR', 'saved_models')
 
 def create_brain_rawdata(save_path = None):
     if save_path and os.path.isfile(save_path):
@@ -94,9 +96,9 @@ def generate_paths(mode, model_name, model_dir):
     path = os.path.join(model_dir, f"{model_name}_{mode.lower().replace(':', '_')}")
     return path
 
-def run_training(dataset, mode='BandRemoval:4', model_name="block_phantom", model_dir="D:/DeepSSFP/", 
+def run_training(dataset, mode='BandRemoval:4', model_name="block_phantom", model_dir=DEFAULT_MODEL_DIR, 
                  fine_tune=False, fine_tune_model_path="", fine_tune_suffix="finetuned", fine_tune_lr=1e-5,
-                 train_model=True, epochs=400, verbose=True) -> dict:
+                 train_model=True, epochs=400, verbose=True, model_builder=None) -> dict:
     """ Train a deepssfp model on a dataset.
     
     Parameters
@@ -111,6 +113,14 @@ def run_training(dataset, mode='BandRemoval:4', model_name="block_phantom", mode
         Directory to save/load model weights and results
     train_model : bool
         Whether to train a new model or load an existing one
+    model_builder : callable, optional
+        Function that creates a new model (see deepssfp.train)
+
+    Notes
+    -----
+    Training continues from a saved model with the same model_name and mode if
+    one exists in model_dir. Use a new model_name (or remove the saved model)
+    after changing the dataset.
         
     Returns
     -------
@@ -145,7 +155,8 @@ def run_training(dataset, mode='BandRemoval:4', model_name="block_phantom", mode
                 fine_tune=True,
                 fine_tune_model_path=fine_tune_model_path,
                 fine_tune_suffix=fine_tune_suffix,
-                fine_tune_lr=fine_tune_lr
+                fine_tune_lr=fine_tune_lr,
+                model_builder=model_builder
             )
         else:
             model, history_dict, ds, predictions = deepssfp.train(
@@ -156,7 +167,8 @@ def run_training(dataset, mode='BandRemoval:4', model_name="block_phantom", mode
                 epochs=epochs,
                 use_early_stopping=True,
                 patience=200,
-                continue_training=True
+                continue_training=True,
+                model_builder=model_builder
             )
     else:
         if verbose:
@@ -272,3 +284,21 @@ def compute_image_metrics(pred, target, verbose=False):
         print(status)
 
     return metrics
+
+def run_experiment(*args, **kwargs):
+    """Run a single experiment (training, inference and metrics).
+    See deepssfp.analysis_legacy.run_experiment."""
+    from deepssfp import analysis_legacy
+    return analysis_legacy.run_experiment(*args, **kwargs)
+
+def run_all_experiments(*args, **kwargs):
+    """Run experiments for several modes.
+    See deepssfp.analysis_legacy.run_all_experiments."""
+    from deepssfp import analysis_legacy
+    return analysis_legacy.run_all_experiments(*args, **kwargs)
+
+def compare_experiments(*args, **kwargs):
+    """Compare the results of several experiments.
+    See deepssfp.analysis_legacy.compare_experiments."""
+    from deepssfp import analysis_legacy
+    return analysis_legacy.compare_experiments(*args, **kwargs)
