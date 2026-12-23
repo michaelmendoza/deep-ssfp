@@ -31,18 +31,19 @@ def load_raw_datasets(datapath, cachepath = './', cache_filename = 'phantom_data
         
         Returns
         -------
-        np.ndarray
-            Loaded dataset
+        dict
+            Dictionary with the loaded dataset 'M' and its segmentation mask 'seg'
     '''
     datapath = os.path.normpath(datapath)
     cachepath = os.path.normpath(cachepath)
+    cache_file = os.path.join(cachepath, f'{cache_filename}.npy')
 
     # Load cached data 
-    if(os.path.isfile(f'{cache_filename}.npy')):
+    if(os.path.isfile(cache_file)):
         print('Cached data found. Loading...')
-        cache = np.load(f'./{cache_filename}.npy', allow_pickle=True)[0]
-        print('Dataset loaded:', cache.shape)
-        return cache
+        dataset = np.load(cache_file, allow_pickle=True)[0]
+        print('Dataset loaded:', dataset.shape)
+        return { 'M': dataset, 'seg': create_segmentation_mask(dataset) }
     
     files = os.listdir(datapath)
     files.sort()
@@ -62,8 +63,10 @@ def load_raw_datasets(datapath, cachepath = './', cache_filename = 'phantom_data
     print(f"Memory size: {dataset.nbytes / 1000000000} GB")
 
     # Cache rawdata into npy file
-    np.save(os.path.join(cachepath, cache_filename), [dataset])
-    print(f'Dataset cached as {os.path.join(cachepath, cache_filename)}.npy')
+    if save_dataset:
+        os.makedirs(cachepath, exist_ok=True)
+        np.save(cache_file, [dataset])
+        print(f'Dataset cached as {cache_file}')
 
     # Create segmentation mask
     seg = create_segmentation_mask(dataset)
@@ -179,16 +182,17 @@ def read_rawdata(filepath: str, datatype: str = 'image', doChaAverage: bool = Tr
 
     if datatype == 'image':
         if 'Par' in sqzDims:
-            data = np.fft.fftshift(np.fft.ifftn(np.fft.fftshift(data, axes=(0,1,2))))
+            # Transform the three spatial axes only (not coils or other dimensions)
+            data = np.fft.fftshift(np.fft.ifftn(np.fft.fftshift(data, axes=(0,1,2)), axes=(0,1,2)), axes=(0,1,2))
         else:
             data = np.fft.fftshift(np.fft.ifft2(np.fft.fftshift(data, axes=(0, 1)), axes=(0, 1)), axes=(0, 1))
 
     if (doChaAverage or doChaSOSAverage) and 'Cha' in sqzDims:
         cha_index = sqzDims.index('Cha')
-        if doChaAverage:
+        if doChaSOSAverage:
+            data = np.sqrt(np.sum(np.abs(data)**2, axis=cha_index))
+        else:
             data = np.mean(data, axis=cha_index)
-        elif doChaSOSAverage:
-            data = np.sqrt(np.sum(data**2, axis=cha_index))
         sqzDims.pop(cha_index)
 
     if 'Sli' in sqzDims:
@@ -281,6 +285,23 @@ def mag_phase_to_complex(mag, phase):
 
     return complex_image #np.transpose(complex_image, (1, 2, 0))  # Shape: (l, w, n)
 
+def phase_full_scale(phase_images, bits_stored=None):
+    """
+    Returns the pixel value that corresponds to a phase of 2 pi in stored phase images.
+
+    Phase images store [-pi, pi) as [0, 2**bits_stored), so the same fixed scale
+    is used for every slice. Scaling each slice by its own maximum gives a
+    slightly different phase scale for every slice. If the bit depth is missing
+    or does not fit the data, the maximum of the whole volume is used.
+    """
+    max_value = float(np.max(phase_images))
+    if bits_stored:
+        full_scale = float(2 ** int(bits_stored))
+        if full_scale / 2 < max_value <= full_scale:
+            return full_scale
+    print("Warning: Phase scale could not be read from the DICOM bit depth. Using the maximum of the volume.")
+    return max_value
+
 def load_dicom_dataset(base_filepath, folder_names):
 
     """
@@ -299,15 +320,12 @@ def load_dicom_dataset(base_filepath, folder_names):
     Returns:
     --------
     - pc_bSSFP_imgs: numpy array, phase-cycled bSSFP images of size 
-                     (80, 416, 416, 4), with each slice being of size 80 slices, 
-                     416x416 length and width, and 4 phase-cycled images
+                     (slices, height, width, phase cycles), for example
+                     (80, 416, 416, 4). Each folder holds the magnitude images
+                     of all slices followed by the phase images of all slices.
     """
     
-    
-    # Initialize an empty array for complex images
-    pc_bSSFP_imgs = np.empty((80, 416, 416, len(folder_names)), dtype=np.complex64)
-    idx_mg = np.arange(0, 80)  # Magnitude indices
-    idx_ph = np.arange(80, 160)  # Phase indices
+    pc_bSSFP_imgs = None
 
     for f in tqdm(range(len(folder_names))):
         filepath = os.path.join(base_filepath, folder_names[f])
@@ -316,13 +334,25 @@ def load_dicom_dataset(base_filepath, folder_names):
         ds_path_list_sorted = sorted(ds_path_list, key=lambda x: extract_numbers(x))
         ds = [dcmread(os.path.join(filepath ,ds_path)) for ds_path in ds_path_list_sorted]  # List comprehension to read DICOMs
 
+        if len(ds) == 0 or len(ds) % 2 != 0:
+            raise ValueError(f"Expected magnitude and phase images for every slice in {filepath}, found {len(ds)} files")
+        num_slices = len(ds) // 2
+        idx_mg = np.arange(0, num_slices)  # Magnitude indices
+        idx_ph = np.arange(num_slices, 2 * num_slices)  # Phase indices
+
         # Load magnitude and phase arrays
         arr_mg_list = np.array([ds[i].pixel_array for i in idx_mg])  # Collecting magnitude images
         arr_ph_list = np.array([ds[i].pixel_array for i in idx_ph])  # Collecting phase images
 
+        # Initialize an empty array for complex images
+        if pc_bSSFP_imgs is None:
+            pc_bSSFP_imgs = np.empty(arr_mg_list.shape + (len(folder_names),), dtype=np.complex64)
+        elif arr_mg_list.shape != pc_bSSFP_imgs.shape[:3]:
+            raise ValueError(f"Images in {filepath} have shape {arr_mg_list.shape}, expected {pc_bSSFP_imgs.shape[:3]}")
+
         # Normalize phase images
-        arr_ph_normalized = np.pi * ((arr_ph_list - (np.max(arr_ph_list, axis=(1, 2), keepdims=True) / 2)) / 
-                                      (np.max(arr_ph_list, axis=(1, 2), keepdims=True) / 2))
+        full_scale = phase_full_scale(arr_ph_list, getattr(ds[idx_ph[0]], 'BitsStored', None))
+        arr_ph_normalized = np.pi * (arr_ph_list - full_scale / 2) / (full_scale / 2)
 
         # Calculate complex images
         pc_bSSFP_imgs[:, :, :, f] = mag_phase_to_complex(arr_mg_list, arr_ph_normalized)
