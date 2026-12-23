@@ -3,8 +3,6 @@ import numpy as np
 def ifft(x):
     return np.fft.ifft2(np.fft.fftshift(x, axes=(1,2)), axes=(1,2))
 
-import numpy as np
-
 def from_complex_to_pairs(complex_image):
     """Convert complex array to real/imaginary channels.
     
@@ -97,7 +95,7 @@ def combine_synthetic_banding_datasets(x, y):
     # Calculate the output shape by doubling the last dimension
     output_shape = input_shape[:-1] + (input_shape[-1] * 2,)
     
-    if (x.dtype == float or x.dtype == np.float32 or x.dtype == np.float64): # Using real/imag pairs
+    if np.isrealobj(x): # Using real/imag pairs (any float type, including float16)
         # Create a new array with doubled last dimension
         result = np.zeros(output_shape, dtype=float)
 

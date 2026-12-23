@@ -108,17 +108,15 @@ def _calculate_and_add_metrics(target, prediction, metrics_dict):
     mse = np.mean((target - prediction) ** 2)
     mae = np.mean(np.abs(target - prediction))
     
-    # Normalize images to [0, 1] range for SSIM and PSNR if needed
-    if np.max(target) > 1.0 or np.min(target) < 0.0:
-        t_min, t_max = np.min(target), np.max(target)
-        target_norm = (target - t_min) / (t_max - t_min) if t_max > t_min else target
+    # Normalize both images with the range of the target for SSIM and PSNR.
+    # The prediction must use the same scale as the target: normalizing it with
+    # its own range would hide scale and offset errors.
+    t_min, t_max = np.min(target), np.max(target)
+    if t_max > t_min:
+        target_norm = (target - t_min) / (t_max - t_min)
+        pred_norm = (prediction - t_min) / (t_max - t_min)
     else:
         target_norm = target
-        
-    if np.max(prediction) > 1.0 or np.min(prediction) < 0.0:
-        p_min, p_max = np.min(prediction), np.max(prediction)
-        pred_norm = (prediction - p_min) / (p_max - p_min) if p_max > p_min else prediction
-    else:
         pred_norm = prediction
     
     # Calculate PSNR
@@ -367,7 +365,7 @@ def evaluate_band_reduction(target, prediction, seg, sort_values=True, fig_size=
         # Use first sample for visualization
         mask = (seg == id)
         if (len(mask.shape) == 3):
-            mask = mask[i]
+            mask = mask[sample_idx]
         target_values = np.abs(target_sample[mask])
         pred_values = np.abs(prediction_sample[mask])
         
@@ -398,22 +396,19 @@ def evaluate_band_reduction(target, prediction, seg, sort_values=True, fig_size=
         target_snr = None
         if 0 in np.unique(seg) and id != 0:
             noise_mask = (seg == 0)
-            if (len(noise_mask.shape) == 3):
-                noise_mask = noise_mask[i]
             if np.sum(noise_mask) > 0:
-                # Calculate average prediction noise power across all samples
+                # Calculate average noise power across all samples, using the
+                # noise mask of each sample
                 pred_noise_powers = []
-                for j in range(batch_size):
-                    noise_values = np.abs(prediction[j][noise_mask])
-                    pred_noise_powers.append(np.mean(noise_values**2))
-                avg_pred_noise_power = np.mean(pred_noise_powers)
-                
-                # Calculate average target noise power across all samples
                 target_noise_powers = []
                 for j in range(batch_size):
-                    noise_values = np.abs(target[j][noise_mask])
-                    target_noise_powers.append(np.mean(noise_values**2))
-                avg_target_noise_power = np.mean(target_noise_powers)
+                    noise_mask_j = noise_mask[j] if len(noise_mask.shape) == 3 else noise_mask
+                    if np.sum(noise_mask_j) == 0:
+                        continue
+                    pred_noise_powers.append(np.mean(np.abs(prediction[j][noise_mask_j])**2))
+                    target_noise_powers.append(np.mean(np.abs(target[j][noise_mask_j])**2))
+                avg_pred_noise_power = np.mean(pred_noise_powers) if pred_noise_powers else 0
+                avg_target_noise_power = np.mean(target_noise_powers) if target_noise_powers else 0
                 
                 # Calculate SNRs
                 if avg_pred_noise_power > 0:
@@ -487,7 +482,7 @@ def evaluate_band_reduction(target, prediction, seg, sort_values=True, fig_size=
     for id in plot_ids:
         mask = (seg == id)
         if (len(mask.shape) == 3):
-            mask = mask[i]
+            mask = mask[sample_idx]
         if np.sum(mask) == 0 or id not in metrics:
             continue
             
