@@ -46,13 +46,12 @@ def create_brain_rawdata(save_path = None):
         np.save(save_path, [dataset])
     return dataset
 
-def create_block_rawdata(save_path = None):
+def create_block_rawdata(save_path = None, slices = 480, shape = 256):
     if save_path and os.path.isfile(save_path):
         print(f'Saved dataset found. Loading from file: {save_path}')
         dataset = np.load(save_path, allow_pickle=True)[0]
         return dataset
 
-    slices = 480
     tissue_parameters = {
         0: ('none', 0, 0, 0),
         1: ('fat', 0.350, 0.130, 0),
@@ -69,7 +68,7 @@ def create_block_rawdata(save_path = None):
     dataset = mssfp.generate_ssfp_dataset(
         phantom_type='block', 
         slices=slices, 
-        shape=256, 
+        shape=shape, 
         ids=[1, 2, 3, 4, 5, 6, 7, 8, 9],
         tissues = tissue_parameters,
         npcs=4, 
@@ -199,13 +198,35 @@ def run_training(dataset, mode='BandRemoval:4', model_name="block_phantom", mode
         'path': path
     }
 
-def run_inference_on_test_dataset(dataset, model, verbose=False):
+def run_inference_on_test_dataset(dataset, model, verbose=False, predict=None):
+    """ Run a model on the test data of a dataset.
+
+    Parameters
+    ----------
+    dataset : deepssfp.dataset.Dataset
+        Dataset with the test data
+    model : object
+        Trained model
+    verbose : bool
+        Show example images
+    predict : callable, optional
+        Function (model, scaled input data) -> scaled predictions. Defaults to
+        deepssfp.predict for Keras models. Use deepssfp.diffusion.predict for
+        a diffusion model.
+
+    Returns
+    -------
+    pred_complex, target_complex : np.ndarray
+        Complex predicted and target images of the test data
+    """
     mode = dataset.mode
+    if predict is None:
+        predict = deepssfp.predict
 
     # Generate predictions
     x_test = dataset.inputScaler.inverse_transform(dataset.x_test)
     y_test = dataset.outputScaler.inverse_transform(dataset.y_test)
-    predictions = dataset.outputScaler.inverse_transform(deepssfp.predict(model, dataset.x_test))
+    predictions = dataset.outputScaler.inverse_transform(predict(model, dataset.x_test))
 
     if verbose:
         deepssfp.visualize_images(

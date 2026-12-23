@@ -3,6 +3,7 @@ scipy
 matplotlib
 scikit-image
 tensorflow
+torch
 pymapvbvd
 pydicom
 tqdm

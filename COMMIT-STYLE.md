@@ -21,8 +21,8 @@ type(scope): short summary in the imperative
   | `refactor` | code change with no behaviour change |
   | `chore` | tooling, packaging, CI, gitignore |
 - **scope** — the area touched: `dataset`, `dataloader`, `training`,
-  `models`, `recon`, `metrics`, `analysis`, `plot`, `notebooks`, `paper`,
-  `deps`. Omit if the change is repo-wide.
+  `models`, `diffusion`, `recon`, `metrics`, `analysis`, `plot`,
+  `notebooks`, `paper`, `deps`. Omit if the change is repo-wide.
 - **summary** — imperative mood ("add", not "added"/"adds"), no trailing
   period, ≤ 72 characters. If two types genuinely apply, pick the one a
   reader scanning `git log --oneline` most needs to see.
