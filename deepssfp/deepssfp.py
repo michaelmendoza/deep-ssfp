@@ -118,6 +118,10 @@ def create_callbacks(
     if best_value is not None:
         checkpoint.best = best_value
     callbacks.append(checkpoint)
+
+    # Model of the last epoch, so that interrupted training continues where it
+    # stopped. It is a separate file: the best model is never overwritten.
+    callbacks.append(ModelCheckpoint(f"{model_path}_last.keras", save_best_only=False, verbose=0))
     
     # History saver
     history_path = f"{model_path}_history.npz"
@@ -225,7 +229,8 @@ def train(
     model_dir : str
         Directory to save/load model weights
     continue_training : bool
-        If True, load existing weights when available
+        If True, continue from the model of the last epoch when one is saved
+        ({model_path}_last.keras, or the best model if that file is missing)
     input_data : np.ndarray, optional
         Custom input data of shape [slices, height, width, phase_cycles]
     output_data : np.ndarray, optional
@@ -296,7 +301,8 @@ def train(
     logger.info(f"Model will be saved to: {model_path}")
     
     # Define paths for model and history
-    keras_model_path = f"{model_path}.keras"
+    keras_model_path = f"{model_path}.keras"            # Best model
+    last_model_path = f"{model_path}_last.keras"        # Model of the last epoch
     history_path = f"{model_path}_history.npz"
     
     # Prepare dataset
@@ -347,9 +353,12 @@ def train(
     }
     
     # Load existing model or create new one
-    if continue_training and os.path.exists(keras_model_path):
-        logger.info(f"Loading existing model from {keras_model_path}")
-        model = tf.keras.models.load_model(keras_model_path)
+    if continue_training and (os.path.exists(last_model_path) or os.path.exists(keras_model_path)):
+        # Continue from the last epoch. Models saved before the last-epoch file
+        # existed continue from the best model.
+        resume_path = last_model_path if os.path.exists(last_model_path) else keras_model_path
+        logger.info(f"Loading existing model from {resume_path}")
+        model = tf.keras.models.load_model(resume_path)
         
         # Load training history if it exists
         if os.path.exists(history_path):
@@ -427,7 +436,11 @@ def train(
             callbacks=callbacks
         )
     except KeyboardInterrupt:
-        logger.info("Training interrupted.")
+        # Keep the current weights for continue_training. The best model is
+        # not touched.
+        logger.info("Training interrupted. Saving current model state...")
+        model.save(last_model_path)
+        logger.info(f"Current model saved to {last_model_path}")
 
     # Save history
     np.savez(history_path, **history_dict)

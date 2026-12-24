@@ -53,6 +53,36 @@ def test_train_saves_best_model_and_resumes(tmp_path):
     assert len(history['loss']) == 3
 
 
+def test_training_continues_from_the_last_epoch(tmp_path, monkeypatch):
+    run(tmp_path, epochs=2)
+    best_path = tmp_path / 'test_bandremoval_4.keras'
+    last_path = tmp_path / 'test_bandremoval_4_last.keras'
+    assert best_path.is_file() and last_path.is_file()
+
+    # Continued training starts from the model of the last epoch
+    loaded = []
+    load_model = tf.keras.models.load_model
+    monkeypatch.setattr(tf.keras.models, 'load_model', lambda path, *args, **kwargs: loaded.append(str(path)) or load_model(path, *args, **kwargs))
+    run(tmp_path, epochs=3, continue_training=True)
+    assert loaded[0] == str(last_path)
+
+
+def test_interrupted_training_keeps_the_best_model(tmp_path, monkeypatch):
+    run(tmp_path, epochs=1)
+    best_path = tmp_path / 'test_bandremoval_4.keras'
+    last_path = tmp_path / 'test_bandremoval_4_last.keras'
+    best = best_path.read_bytes()
+    last_path.unlink()
+
+    def interrupted_fit(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(tf.keras.Model, 'fit', interrupted_fit)
+    run(tmp_path, epochs=2, continue_training=True)
+    assert last_path.is_file()
+    assert best_path.read_bytes() == best
+
+
 def test_fine_tuning_trains_for_all_epochs(tmp_path):
     run(tmp_path, epochs=2)
     source = os.path.join(str(tmp_path), 'test_bandremoval_4')
