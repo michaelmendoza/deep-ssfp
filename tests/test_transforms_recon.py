@@ -112,3 +112,49 @@ def test_load_raw_datasets_cache(tmp_path, monkeypatch):
     # No cache file is written with save_dataset=False
     dataloader.load_raw_datasets(str(datapath), cachepath=str(tmp_path / 'none'), cache_filename='x', save_dataset=False)
     assert not (tmp_path / 'none' / 'x.npy').exists()
+
+
+def test_combine_synthetic_banding_interleaves_any_number_of_phase_cycles():
+    rng = np.random.default_rng(0)
+    data = rng.normal(size=(2, 4, 4, 8)) + 1j * rng.normal(size=(2, 4, 4, 8))
+    x, y = data[..., ::2], data[..., 1::2]
+    assert np.array_equal(deepssfp.combine_synthetic_banding_datasets(x, y), data)
+
+    pairs = deepssfp.combine_synthetic_banding_datasets(deepssfp.from_complex_to_pairs(x), deepssfp.from_complex_to_pairs(y))
+    assert pairs.shape == (2, 4, 4, 16)
+    assert np.allclose(deepssfp.from_pairs_to_complex(pairs), data)
+
+
+def bssfp_signal(T1, T2, alpha, TR, pcs, df=0.0, M0=1.0):
+    '''bSSFP signal at TE = TR/2 for each phase cycle (elliptical signal model).'''
+    E1, E2 = np.exp(-TR / T1), np.exp(-TR / T2)
+    denominator = 1 - E1 * np.cos(alpha) - E2 ** 2 * (E1 - np.cos(alpha))
+    M = M0 * (1 - E1) * np.sin(alpha) / denominator
+    a = E2
+    b = E2 * (1 - E1) * (1 + np.cos(alpha)) / denominator
+    theta = 2 * np.pi * df * TR - pcs
+    return M * (1 - a * np.exp(1j * theta)) / (1 - b * np.cos(theta)) * np.exp(1j * np.pi * df * TR) * np.exp(-TR / 2 / T2)
+
+
+def test_fit_ellipses_recovers_a_known_ellipse():
+    t = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    points = (3 + 2 * np.cos(t)) + 1j * (-1 + 0.5 * np.sin(t))
+    points = np.stack([points, points * np.exp(0.7j)])
+    A, B, C, D, E, F = recon.fit_ellipses(points).T
+    x, y = points.real, points.imag
+    residual = A[:, None] * x ** 2 + B[:, None] * x * y + C[:, None] * y ** 2 + D[:, None] * x + E[:, None] * y + F[:, None]
+    assert np.all(4 * A * C - B ** 2 > 0)
+    assert np.allclose(residual / np.abs(F[:, None]), 0, atol=1e-8)
+    # Degenerate input (all points the same) gives zeros, not an error
+    assert np.all(recon.fit_ellipses(np.ones((1, 8), dtype=complex)) == 0)
+
+
+def test_planet_recovers_t1_and_t2():
+    pytest.importorskip('mssfp')
+    alpha, TR = np.deg2rad(22), 3e-3
+    pcs = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    tissues = [(0.35, 0.13), (0.8, 0.04), (1.3, 0.11)]
+    I = np.stack([bssfp_signal(T1, T2, alpha, TR, pcs, df=40.0) for T1, T2 in tissues])[None]  # [1, tissues, pcs]
+    _, T1, T2, _ = recon.planet(I, alpha, TR)
+    assert np.allclose(T1[0], [t[0] for t in tissues], rtol=1e-3)
+    assert np.allclose(T2[0], [t[1] for t in tissues], rtol=1e-3)

@@ -87,32 +87,18 @@ def combine_synthetic_banding_datasets(x, y):
     Returns
     -------
     np.ndarray
-        Combined input data with shape [slices, height, width, channels * 2]
+        Combined data with shape [slices, height, width, channels * 2], with
+        the phase cycles of x and y interleaved (x0, y0, x1, y1, ...)
     """
-    # Get the shape of the input array
-    input_shape = x.shape
-    
-    # Calculate the output shape by doubling the last dimension
-    output_shape = input_shape[:-1] + (input_shape[-1] * 2,)
-    
-    if np.isrealobj(x): # Using real/imag pairs (any float type, including float16)
-        # Create a new array with doubled last dimension
-        result = np.zeros(output_shape, dtype=float)
+    if x.shape != y.shape:
+        raise ValueError(f"x and y must have the same shape, got {x.shape} and {y.shape}")
 
-        # Fill in the real and imaginary components for each channel
-        result[:,:,:,0] = x[:,:,:,0]
-        result[:,:,:,1] = x[:,:,:,1]
-        result[:,:,:,2] = y[:,:,:,0]
-        result[:,:,:,3] = y[:,:,:,1]
-        result[:,:,:,4] = x[:,:,:,2]
-        result[:,:,:,5] = x[:,:,:,3]
-        result[:,:,:,6] = y[:,:,:,2]
-        result[:,:,:,7] = y[:,:,:,3]
-    else: # Using complex data
-        result = np.zeros(output_shape, dtype=complex)
-        result[:,:,:,0] = x[:,:,:,0]
-        result[:,:,:,1] = x[:,:,:,1]
-        result[:,:,:,2] = y[:,:,:,0]
-        result[:,:,:,3] = y[:,:,:,1]
+    # Phase cycles alternate between x and y: x0, y0, x1, y1, ...
+    # Real data holds each phase cycle as a real/imaginary pair of channels.
+    step = 2 if np.isrealobj(x) and np.isrealobj(y) else 1
+    result = np.zeros(x.shape[:-1] + (x.shape[-1] * 2,), dtype=float if step == 2 else complex)
+    for i in range(x.shape[-1] // step):
+        result[..., 2 * i * step:(2 * i + 1) * step] = x[..., i * step:(i + 1) * step]
+        result[..., (2 * i + 1) * step:(2 * i + 2) * step] = y[..., i * step:(i + 1) * step]
 
     return result

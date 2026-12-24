@@ -46,7 +46,7 @@ def create_brain_rawdata(save_path = None):
         np.save(save_path, [dataset])
     return dataset
 
-def create_block_rawdata(save_path = None, slices = 480, shape = 256):
+def create_block_rawdata(save_path = None, slices = 480, shape = 256, npcs = 4):
     if save_path and os.path.isfile(save_path):
         print(f'Saved dataset found. Loading from file: {save_path}')
         dataset = np.load(save_path, allow_pickle=True)[0]
@@ -71,7 +71,7 @@ def create_block_rawdata(save_path = None, slices = 480, shape = 256):
         shape=shape, 
         ids=[1, 2, 3, 4, 5, 6, 7, 8, 9],
         tissues = tissue_parameters,
-        npcs=4, 
+        npcs=npcs, 
         f=500, 
         df_window = 1,
         fn_perlin=100, 

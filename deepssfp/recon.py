@@ -281,3 +281,111 @@ def _mask_isophase(numerator_patches, patch_size, isophase):
 
 if __name__ == '__main__':
     pass
+
+def fit_ellipses(points):
+    '''Direct least-squares ellipse fit (Halir and Flusser, 1998).
+
+    Parameters
+    ----------
+    points : array_like
+        Complex points of shape [ellipses, points]. Each row holds the
+        points of one ellipse (real part x, imaginary part y). At least
+        six points are needed.
+
+    Returns
+    -------
+    coefs : np.ndarray
+        Coefficients [A, B, C, D, E, F] of shape [ellipses, 6] for
+        A x^2 + B x y + C y^2 + D x + E y + F = 0. A row is all zeros
+        when the fit failed.
+    '''
+    points = np.atleast_2d(points)
+    x, y = points.real, points.imag
+
+    # Centre and scale each ellipse so the fit is well conditioned
+    mx = x.mean(axis=1, keepdims=True)
+    my = y.mean(axis=1, keepdims=True)
+    scale = np.sqrt(np.mean((x - mx) ** 2 + (y - my) ** 2, axis=1, keepdims=True))
+    scale = np.where(scale > 0, scale, 1)
+    xn, yn = (x - mx) / scale, (y - my) / scale
+
+    D1 = np.stack([xn * xn, xn * yn, yn * yn], axis=-1)
+    D2 = np.stack([xn, yn, np.ones_like(xn)], axis=-1)
+    S1 = np.einsum('nki,nkj->nij', D1, D1)
+    S2 = np.einsum('nki,nkj->nij', D1, D2)
+    S3 = np.einsum('nki,nkj->nij', D2, D2)
+
+    coefs = np.zeros((points.shape[0], 6))
+    valid = np.abs(np.linalg.det(S3)) > 1e-12
+    if not np.any(valid):
+        return coefs
+
+    T = -np.linalg.solve(S3[valid], np.swapaxes(S2[valid], 1, 2))
+    M = S1[valid] + S2[valid] @ T
+    M = np.stack([M[:, 2] / 2, -M[:, 1], M[:, 0] / 2], axis=1)
+    _, vectors = np.linalg.eig(M)
+    vectors = np.real(vectors)
+
+    # The ellipse is the eigenvector with 4AC - B^2 > 0
+    condition = 4 * vectors[:, 0] * vectors[:, 2] - vectors[:, 1] ** 2
+    found = np.any(condition > 0, axis=1)
+    a1 = np.take_along_axis(vectors, np.argmax(condition, axis=1)[:, None, None], axis=2)[:, :, 0]
+    a2 = np.einsum('nij,nj->ni', T, a1)
+
+    # Undo the centring and scaling
+    A, B, C = a1[:, 0], a1[:, 1], a1[:, 2]
+    D, E, F = a2[:, 0], a2[:, 1], a2[:, 2]
+    cx, cy, s = mx[valid, 0], my[valid, 0], scale[valid, 0]
+    result = np.stack([
+        A / s ** 2,
+        B / s ** 2,
+        C / s ** 2,
+        D / s - (2 * A * cx + B * cy) / s ** 2,
+        E / s - (2 * C * cy + B * cx) / s ** 2,
+        F - (D * cx + E * cy) / s + (A * cx ** 2 + B * cx * cy + C * cy ** 2) / s ** 2,
+    ], axis=1)
+    result[~found | ~np.all(np.isfinite(result), axis=1)] = 0
+    coefs[valid] = result
+    return coefs
+
+
+def planet(I, alpha, TR, T1_guess=None, pcs=None, mask=None, pc_axis=-1):
+    '''T1, T2 and off-resonance maps from phase-cycled bSSFP images (PLANET).
+
+    Runs mssfp.planet with the ellipse fit of this module (fit_ellipses).
+    The ellipse fit that mssfp uses by default (the ellipsinator package)
+    does not run with NumPy 2.
+
+    Parameters
+    ----------
+    I : array_like
+        Complex phase-cycled images with at least 6 phase cycles.
+    alpha : float
+        Flip angle (rad).
+    TR : float
+        Repetition time (s).
+    T1_guess : float, optional
+        Expected T1 (s), default 1.
+    pcs : array_like, optional
+        Phase-cycle increments. Evenly spaced on [0, 2 pi) by default.
+    mask : array_like, optional
+        Pixels to reconstruct.
+    pc_axis : int
+        Axis of the phase cycles.
+
+    Returns
+    -------
+    Meff, T1, T2, df : np.ndarray
+        Effective magnetization, T1 (s), T2 (s) and off-resonance (Hz).
+    '''
+    import sys
+    import mssfp  # noqa: F401  (loads mssfp.recons.planet)
+
+    module = sys.modules['mssfp.recons.planet']
+    original = module.ellipse_fit
+    module.ellipse_fit = fit_ellipses
+    try:
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return module.planet(I, alpha, TR, T1_guess=T1_guess, pcs=pcs, mask=mask, pc_axis=pc_axis)
+    finally:
+        module.ellipse_fit = original
