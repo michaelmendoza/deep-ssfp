@@ -467,6 +467,12 @@ def train(
 
     try:
         for epoch in range(len(history['loss']), epochs):
+            # Checked before the epoch, so a run that already stopped early does not train further when continued
+            if patience is not None and best_epoch >= 0 and epoch - 1 - best_epoch >= patience:
+                if verbose:
+                    print(f"Early stopping: no improvement for {patience} epochs")
+                break
+
             diffusion.train()
             order = torch.randperm(count)
             total = 0.0
@@ -495,11 +501,6 @@ def train(
                 if has_validation:
                     status += f" - val_loss: {history['val_loss'][-1]:.4f}"
                 print(status + (" *" if improved else ""))
-
-            if patience is not None and epoch - best_epoch >= patience:
-                if verbose:
-                    print(f"Early stopping: no improvement for {patience} epochs")
-                break
     except KeyboardInterrupt:
         print("Training interrupted.")
 

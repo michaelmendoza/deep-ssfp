@@ -88,6 +88,20 @@ def test_train_saves_best_model_and_resumes(tmp_path):
     assert len(history['loss']) == 3
 
 
+def test_early_stopping_holds_when_training_is_continued(tmp_path, monkeypatch):
+    ds = make_dataset()
+    options = dict(model_name='test', model_dir=str(tmp_path), batch_size=4, timesteps=20, base_channels=8,
+                   device='cpu', seed=0, verbose=False, epochs=10, patience=2)
+    losses = iter(range(100))
+    monkeypatch.setattr(diffusion, '_validation_loss', lambda *args: float(next(losses)))  # Never improves
+
+    _, history = diffusion.train(ds, **options)
+    assert len(history['val_loss']) == 3
+
+    _, history = diffusion.train(ds, continue_training=True, **options)
+    assert len(history['val_loss']) == 3
+
+
 def test_training_reduces_the_loss(tmp_path):
     ds = make_dataset()
     _, history = diffusion.train(ds, model_name='test', model_dir=str(tmp_path), epochs=15, batch_size=4,
